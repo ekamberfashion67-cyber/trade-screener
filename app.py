@@ -206,27 +206,26 @@ with st.spinner("NSE se data aa raha hai..."):
 mood, mood_txt, mood_val = sig.market_mood(idx, adv)
 status = "🟢 Market khula hai" if is_open else f"⚫ Market band hai (data: {trade_date})"
 
-top = st.columns([1.3, 1, 1, 1, 1])
-with top[0]:
-    st.markdown(f"<div class='big'>Aaj ka mood: {mood}</div><div class='muted'>{mood_txt}<br>{status} • "
-                f"Update: {datetime.now().strftime('%I:%M:%S %p')}</div>", unsafe_allow_html=True)
-for col, name in zip(top[1:], ["NIFTY 50", "NIFTY BANK", "NIFTY FIN SERVICE", "INDIA VIX"]):
-    i = next((x for x in idx if x.get("index") == name), None)
-    if i:
-        col.metric(name.replace("NIFTY FIN SERVICE", "FINNIFTY"), f"{sig._f(i.get('last')):,.2f}",
-                   f"{sig._f(i.get('percentChange')):+.2f}%",
-                   delta_color="inverse" if name == "INDIA VIX" else "normal")
-with st.container(border=True):
+st.caption(f"{mood} • {status} • Update: {datetime.now().strftime('%I:%M:%S %p')}")
+with st.expander("📊 Index aur US market dekhein (click karein)", expanded=False):
+    st.markdown(f"<div class='big'>Aaj ka mood: {mood}</div><div class='muted'>{mood_txt}</div>", unsafe_allow_html=True)
+    top = st.columns(4)
+    for col, name in zip(top, ["NIFTY 50", "NIFTY BANK", "NIFTY FIN SERVICE", "INDIA VIX"]):
+        i = next((x for x in idx if x.get("index") == name), None)
+        if i:
+            col.metric(name.replace("NIFTY FIN SERVICE", "FINNIFTY"), f"{sig._f(i.get('last')):,.2f}",
+                       f"{sig._f(i.get('percentChange')):+.2f}%",
+                       delta_color="inverse" if name == "INDIA VIX" else "normal")
     st.markdown(f"**🌍 {g_head}**  \n<span class='muted'>{g_detail}</span>", unsafe_allow_html=True)
-    _gc = st.columns(6)
-    for _col, _n in zip(_gc, ["S&P 500", "Nasdaq", "Dow", "Brent crude", "USD/INR", "US 10Y yield"]):
+    _gc = st.columns(3)
+    for _k, _n in enumerate(["S&P 500", "Nasdaq", "Dow", "Brent crude", "USD/INR", "US 10Y yield"]):
         if _n in GL:
-            _col.metric(_n, f"{GL[_n]['last']:,.2f}", f"{GL[_n]['chg']:+.2f}%",
-                        delta_color="inverse" if _n in ("USD/INR", "US 10Y yield") else "normal")
+            _gc[_k % 3].metric(_n, f"{GL[_n]['last']:,.2f}", f"{GL[_n]['chg']:+.2f}%",
+                               delta_color="inverse" if _n in ("USD/INR", "US 10Y yield") else "normal")
     st.caption("Ye pichhle US/global close ke aankde hain. US market India ko aksar gap-up/gap-down se kholta hai. "
-               "IT stocks Nasdaq se, oil stocks crude se jude hain - isliye unka score global asar se thoda badla gaya hai.")
-st.warning("⚠️ Ye rule-based signals hain, guarantee ya financial advice nahi. Har trade me stop-loss zaroor lagayein "
-           "aur utna hi paisa lagayein jitna doobne par fark na pade.", icon="⚠️")
+               "IT stocks Nasdaq se, oil stocks crude se jude hain.")
+st.caption("⚠️ Rule-based signals hain, guarantee ya financial advice nahi. Har trade me stop-loss lagayein aur utna hi paisa "
+           "lagayein jitna doobne par fark na pade.")
 st.divider()
 
 
@@ -625,7 +624,7 @@ else:
     st.markdown("""
 **Roz ka simple routine**
 1. **9:30 baje ke baad** screener kholiye (pehle 15 minute market bahut hilta hai).
-2. Upar **Aaj ka mood** dekhiye. 🟢 ho to BUY side, 🔴 ho to SELL side setups ko pehle dekhein.
+2. Mood aur index dekhne ho to upar "📊 Index aur US market dekhein" par click karein. 🟢 ho to BUY side, 🔴 ho to SELL side setups ko pehle dekhein.
 3. **🏠 Aaj ke Trade Setups** me ⭐⭐⭐ wale cards dekhiye.
 4. Card me likha **Entry, Stop-loss, Target** note kijiye. Option chahiye to card ka **Option idea** dekhiye.
 5. Trade lene se pehle **🔍 Stock Check** me us stock ki news aur support/resistance ek baar dekh lijiye.
