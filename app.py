@@ -459,44 +459,71 @@ except Exception:
     pass
 
 # ================= Page 1: Setups =================
+def index_code(sym, chains):
+    """Index card ka verdict code (sorting ke liye)."""
+    irow = next((x for x in idx if x.get("index") == ("NIFTY 50" if sym == "NIFTY" else "NIFTY BANK")), {})
+    got = chains.get(sym)
+    if not got or got[2].empty:
+        return "WAIT", 0
+    spot, exp, cdf = got
+    pl = sig.index_trade_plan(sig.analyze_chain(cdf, spot), cdf, spot, irow)
+    if not pl:
+        return "WAIT", 0
+    if pl["side"]:
+        c, _, _ = sig.trade_call(pl["total"], pl["side"] == "CE", mood_val, pl["chg"], is_open, now_ist, "option", global_val=g_score)
+        return c, abs(pl["total"])
+    return ("LATER" if not is_open else "WAIT"), 0
+
+
 if page.startswith("🏠"):
     st.header("🏠 Aaj ke Trade Setups")
-    st.subheader("📊 NIFTY & BANKNIFTY — aaj kya trade ho sakta hai")
+    st.caption("Sabse upar wo trades jo abhi le sakte hain (✅). Savdhani / abhi mat lo wale neeche hain. "
+               "⭐⭐⭐ = sabse strong. Option premium ka plan: SL −30%, Target +40% / +80%.")
     _ic = prefetch_chains(("NIFTY", "BANKNIFTY"))
-    ic1, ic2 = st.columns(2)
-    with ic1:
-        index_card("NIFTY", _ic)
-    with ic2:
-        index_card("BANKNIFTY", _ic)
-    st.divider()
-    st.subheader("🎯 Stocks ke setups")
-    st.caption("Technical + News + F&O data milakar sabse mazboot setups. ⭐⭐⭐ = sabse strong. "
-               "Option premium ka plan: SL −30%, Target +40% / +80%.")
+    items = []   # (code, strength, kind, payload)
+    for _sym in ("NIFTY", "BANKNIFTY"):
+        _c, _sc = index_code(_sym, _ic)
+        items.append((_c, _sc, "index", _sym))
+    srows = stocks_df.set_index("Symbol") if not stocks_df.empty else pd.DataFrame()
     if wl.empty:
-        st.info("Abhi koi strong setup nahi mila. Market khulne ke 15-20 minute baad dobara dekhein.")
+        st.info("Stocks ka koi strong setup abhi nahi mila. Market khulne ke 15-20 minute baad dobara dekhein.")
     else:
-        n_cards = st.radio("Kitne setups dikhayein?", [4, 6, 10], horizontal=True, index=0)
+        n_cards = st.radio("Kitne stock setups dikhayein?", [4, 6, 10], horizontal=True, index=0)
         strong = wl[wl["Total Score"].abs() >= 3]
-        bulls = strong[strong["Signal"] == "Bullish"].head(n_cards)
-        bears = strong[strong["Signal"] == "Bearish"].head(n_cards)
-        if mood_val < 0:
-            first, second = ("🔴 SELL side setups (PE)", bears), ("🟢 BUY side setups (CE)", bulls)
-        else:
-            first, second = ("🟢 BUY side setups (CE)", bulls), ("🔴 SELL side setups (PE)", bears)
-        srows = stocks_df.set_index("Symbol")
-        _need = tuple(sorted(set(
-            [w["Symbol"] for _, w in bulls.iterrows() if w["F&O"] == "Yes"] +
-            [w["Symbol"] for _, w in bears.iterrows() if w["F&O"] == "Yes"])))
+        pool = pd.concat([strong[strong["Signal"] == "Bullish"].head(n_cards),
+                          strong[strong["Signal"] == "Bearish"].head(n_cards)])
+        _need = tuple(sorted(set(w["Symbol"] for _, w in pool.iterrows() if w["F&O"] == "Yes")))
         if _need:
             prefetch_chains(_need)   # parallel: sab cards ki chain ek saath aa jaati hai
-        c1, c2 = st.columns(2)
-        for col, (title, data) in zip((c1, c2), (first, second)):
-            with col:
-                st.subheader(title)
-                if data.empty:
-                    st.info("Abhi koi strong setup nahi.")
-                for _, w in data.iterrows():
-                    setup_card(w, srows.loc[w["Symbol"]])
+        for _, w in pool.iterrows():
+            _c, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open,
+                                      now_ist, global_val=g_score)
+            items.append((_c, abs(w["Total Score"]), "stock", w))
+
+    def render_items(lst):
+        cols = st.columns(2)
+        for i, (_c, _sc, kind, pay) in enumerate(lst):
+            with cols[i % 2]:
+                if kind == "index":
+                    index_card(pay, _ic)
+                else:
+                    setup_card(pay, srows.loc[pay["Symbol"]])
+
+    go_items = sorted([it for it in items if it[0] == "GO"], key=lambda x: -x[1])
+    order = {"CAREFUL": 0, "WAIT": 1, "LATER": 2}
+    other_items = sorted([it for it in items if it[0] != "GO"], key=lambda x: (order.get(x[0], 3), -x[1]))
+
+    st.subheader(f"✅ Trade lo — abhi le sakte hain ({len(go_items)})")
+    if go_items:
+        render_items(go_items)
+    else:
+        st.info("Abhi koi setup 'Trade lo' level ka nahi hai. Na lena bhi ek trade hai - neeche ke setups sirf dekhne ke liye hain.")
+    st.divider()
+    st.subheader(f"⚠️ Savdhani / ⏳ Abhi mat lo / 🌙 Aaj nahi ({len(other_items)})")
+    st.caption("Ye setups abhi lene layak nahi hain. Inme se koi 'Trade lo' ban jaye to upar chala jayega.")
+    if other_items:
+        render_items(other_items)
+    if not wl.empty:
         with st.expander("📋 Saare signals ki list (advanced)"):
             st.dataframe(wl, width="stretch", hide_index=True)
 
