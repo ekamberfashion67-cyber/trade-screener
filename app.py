@@ -12,6 +12,7 @@ import streamlit as st
 from nse_client import NSEClient, INDEX_SYMBOLS, fetch_history, fetch_global
 import news as newsmod
 import signals as sig
+import journal as jr
 
 st.set_page_config(page_title="Trade Screener", page_icon="📈", layout="wide")
 
@@ -119,7 +120,7 @@ st.sidebar.markdown("## 📈 Trade Screener")
 page = st.sidebar.radio(
     "Kya dekhna hai?",
     ["🏠 Aaj ke Trade Setups", "🚀 Breakout + Achi News", "🔍 Stock Check", "📈 NIFTY / BANKNIFTY Options",
-     "📰 Market News", "📚 Kaise use karein"],
+     "📒 Mere Calls ka Result", "📰 Market News", "📚 Kaise use karein"],
 )
 st.sidebar.divider()
 universe = st.sidebar.selectbox("Kaunse stocks scan karein?",
@@ -365,6 +366,98 @@ def index_card(sym, chains):
         st.caption("Lot size aur exact premium Zerodha Kite me check kar lein. Premium ka SL/target andaza hai.")
 
 
+
+# ================= Calls ka record + live result =================
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_lots():
+    return jr.fetch_lots()
+
+
+def record_and_update():
+    """Jo calls (GO / Savdhani) diye, unhe freeze karke journal me rakhta hai aur live price se result update karta hai."""
+    today = now_ist.strftime("%Y-%m-%d")
+    rows = jr.load()
+    changed = False
+    lots = load_lots() if is_open else {}
+    srows = stocks_df.set_index("Symbol") if not stocks_df.empty else pd.DataFrame()
+    if is_open:
+        ic = prefetch_chains(("NIFTY", "BANKNIFTY"))
+        for sym in ("NIFTY", "BANKNIFTY"):
+            got = ic.get(sym)
+            if not got or got[2].empty:
+                continue
+            spot, exp, cdf = got
+            irow = next((x for x in idx if x.get("index") == ("NIFTY 50" if sym == "NIFTY" else "NIFTY BANK")), {})
+            pl = sig.index_trade_plan(sig.analyze_chain(cdf, spot), cdf, spot, irow)
+            if not pl or not pl["side"]:
+                continue
+            code, _, _ = sig.trade_call(pl["total"], pl["side"] == "CE", mood_val, pl["chg"], is_open, now_ist,
+                                        "option", global_val=g_score)
+            opt = pl["ce"] if pl["side"] == "CE" else pl["pe"]
+            lot, approx = jr.lot_of(sym, lots)
+            if code in ("GO", "CAREFUL") and opt and lot:
+                changed |= jr.log_call(rows, date=today, symbol=sym, side=pl["side"], kind="index_opt", verdict=code,
+                                       entry=opt["premium"], sl=opt["prem_sl"], t1=opt["prem_t1"], t2=opt["prem_t2"],
+                                       qty=lot, extra={"strike": opt["strike"], "okind": opt["kind"], "expiry": exp,
+                                                       "label": f"{sym} {opt['strike']:.0f} {opt['kind']}", "approx": approx})
+        if wl is not None and not wl.empty and not srows.empty:
+            strong = wl[wl["Total Score"].abs() >= 3]
+            picks = pd.concat([strong[strong["Signal"] == "Bullish"].head(4), strong[strong["Signal"] == "Bearish"].head(4)])
+            need = tuple(sorted(set(w["Symbol"] for _, w in picks.iterrows() if w["F&O"] == "Yes")))
+            if need:
+                prefetch_chains(need)
+            for _, w in picks.iterrows():
+                sym, bull = w["Symbol"], w["Signal"] == "Bullish"
+                if sym not in srows.index:
+                    continue
+                done = False
+                if w["F&O"] == "Yes":
+                    spot, exp, cdf = chain_for(sym)
+                    op = sig.option_plan(cdf, spot, bull)
+                    lot, approx = jr.lot_of(sym, lots)
+                    if op and lot:
+                        code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist,
+                                                    "option", global_val=g_score)
+                        if code in ("GO", "CAREFUL"):
+                            changed |= jr.log_call(rows, date=today, symbol=sym, side=op["kind"], kind="stock_opt",
+                                                   verdict=code, entry=op["premium"], sl=op["sl"], t1=op["t1"], t2=op["t2"],
+                                                   qty=lot, extra={"strike": op["strike"], "okind": op["kind"], "expiry": exp,
+                                                                   "label": f"{sym} {op['strike']:.0f} {op['kind']}",
+                                                                   "approx": approx})
+                        done = True
+                if not done:
+                    code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score)
+                    if code in ("GO", "CAREFUL"):
+                        p = sig.trade_plan(srows.loc[sym], bull)
+                        changed |= jr.log_call(rows, date=today, symbol=sym, side="BUY" if bull else "SELL", kind="stock",
+                                               verdict=code, entry=p["entry"], sl=p["sl"], t1=p["t1"], t2=p["t2"],
+                                               qty=jr.STOCK_QTY, extra={"label": f"{sym} {'BUY' if bull else 'SELL'}"})
+    prices = {}
+    if is_open:
+        for r in rows:
+            if r["status"] != "Open":
+                continue
+            if r["kind"] == "stock":
+                if not srows.empty and r["symbol"] in srows.index:
+                    prices[r["id"]] = float(srows.loc[r["symbol"], "LTP"])
+            else:
+                try:
+                    _s, _e, cdf = chain_for(r["symbol"])
+                    row = cdf[cdf["Strike"] == r["strike"]]
+                    if not row.empty:
+                        prices[r["id"]] = float(row.iloc[0][f"{r['okind']} LTP"])
+                except Exception:
+                    pass
+    changed |= jr.update(rows, prices, is_open, today)
+    if changed:
+        jr.save(rows)
+
+
+try:
+    record_and_update()
+except Exception:
+    pass
+
 # ================= Page 1: Setups =================
 if page.startswith("🏠"):
     st.header("🏠 Aaj ke Trade Setups")
@@ -592,6 +685,50 @@ elif page.startswith("📈"):
             with st.expander("Poori option chain (advanced)"):
                 st.dataframe(near, width="stretch", hide_index=True)
 
+# ================= Page: Calls ka Result =================
+elif page.startswith("📒"):
+    st.header("📒 Mere Calls ka Result")
+    st.caption("Jo calls screener ne diye (✅ Trade lo / ⚠️ Savdhani), unka result. Entry, SL aur target call dene ke "
+               "samay ke hi rehte hain. F&O me **1 lot** aur normal stock me **100 qty** ka profit/loss. "
+               "Ye paper result hai, asli trade nahi.")
+    rows = jr.load()
+    only_go = st.radio("Kaun se calls?", ["Sab calls", "Sirf ✅ Trade lo (GO)"], horizontal=True)
+    if only_go.startswith("Sirf"):
+        rows = [r for r in rows if r["verdict"] == "GO"]
+    if not rows:
+        st.info("Abhi koi call record nahi hua. Market ke time (9:15-3:30) app khula rakhein - jaise hi screener "
+                "'Trade lo' ya 'Savdhani' call dega, yahan judta jayega.")
+    else:
+        pn = [jr.pnl(r) for r in rows]
+        wins = sum(1 for r, p in zip(rows, pn) if r["status"] != "Open" and p > 0)
+        loss = sum(1 for r, p in zip(rows, pn) if r["status"] != "Open" and p < 0)
+        opn = sum(1 for r in rows if r["status"] == "Open")
+        m = st.columns(5)
+        m[0].metric("Total calls", len(rows))
+        m[1].metric("Profit me", wins)
+        m[2].metric("Loss me", loss)
+        m[3].metric("Abhi chal rahe", opn)
+        m[4].metric("Kul P&L", f"₹{sum(pn):+,.0f}")
+        tbl = pd.DataFrame([{
+            "Din": r["date"], "Time": r["time"], "Call": r.get("label", r["symbol"]),
+            "Type": f"Stock {r['qty']} qty" if r["kind"] == "stock" else f"Option 1 lot ({r['qty']})",
+            "Entry": round(r["entry"], 2), "SL": round(r["sl"], 2), "Target": round(r["t1"], 2),
+            "Abhi/Exit": round(r["exit"] if r["exit"] is not None else r["last"], 2),
+            "Status": r["status"], "P&L ₹": round(p), "Verdict": "GO" if r["verdict"] == "GO" else "Savdhani",
+        } for r, p in zip(reversed(rows), reversed(pn))])
+        st.dataframe(tbl, width="stretch", hide_index=True)
+        if any(r.get("approx") for r in rows):
+            st.caption("⚠️ Kuch calls me lot size andaza hai (NSE se nahi mila). Zerodha me lot size confirm karein.")
+        st.download_button("⬇️ Result CSV download karein", tbl.to_csv(index=False).encode("utf-8"),
+                           file_name="calls_result.csv", mime="text/csv")
+    st.caption("ℹ️ Record aur result tabhi update hote hain jab market time me app ka tab khula ho. "
+               "Server restart ya naya update aane par ye list saaf ho sakti hai - isliye CSV download karke rakh lein. "
+               "Target = Target 1 maana gaya hai. SL aur target ek hi refresh me dono chhoo lein to SL maana jata hai.")
+    with st.expander("🗑️ Saaf karein"):
+        if st.checkbox("Haan, poori list delete karni hai") and st.button("Delete karo"):
+            jr.save([])
+            st.rerun()
+
 # ================= Page 4: News =================
 elif page.startswith("📰"):
     st.header("📰 Market News")
@@ -644,13 +781,13 @@ Agar wo trade aaj nahi ho sakta, to usi box me dusre 'Trade lo' setups ke naam d
 - **PCR:** 1.2 se upar = bullish jhukav, 0.7 se neeche = bearish jhukav
 
 **Mobile par kaise chalayein**
-1. Computer par **START_FOR_MOBILE.bat** double-click karein (START_SCREENER.bat nahi). Kaali window khuli rakhein.
-2. Window me **Network URL** dikhega, jaise `http://192.168.1.5:8501`. Windows Firewall poochhe to **Allow** dabayein.
-3. Phone ko **usi WiFi** se jodein aur ye address phone ke Chrome me kholein.
-4. Chrome menu (⋮) → **Add to Home screen**. Ab phone par app jaisa icon ban jayega.
-5. Screener dekhkar trade **Zerodha Kite app** me khud lein (screener order nahi lagata).
-- Ghar ke bahar (mobile data) chalane ke liye computer par Tailscale jaisa free VPN lagana padta hai.
-- Computer on aur kaali window khuli rehni chahiye.
+1. Ye screener online chalta hai: mobile ya laptop ke browser me apna screener ka link kholiye. Laptop on rakhna zaroori nahi.
+2. Chrome menu (⋮) → **Add to Home screen**. Phone par app jaisa icon ban jayega.
+3. Kaafi der koi na khole to app so jata hai - "Wake up" dabane par 30-60 second me chalu hota hai.
+4. Screener dekhkar trade **Zerodha Kite app** me khud lein (screener order nahi lagata).
+
+**📒 Mere Calls ka Result**
+Screener ne jo calls diye, unka 1 lot (F&O) ya 100 qty (stock) ka paper profit/loss yahan dikhta hai. Market time me app ka tab khula rakhein.
 
 **Zaroori niyam**
 - Ek trade me apni kul capital ka 1–2% se zyada risk mat lijiye.
