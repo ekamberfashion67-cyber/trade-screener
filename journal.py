@@ -7,7 +7,7 @@ import csv
 import io
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -71,7 +71,7 @@ def log_call(rows, *, date, symbol, side, kind, verdict, entry, sl, t1, t2, qty,
     if any(r["id"] == cid for r in rows):
         return False
     rows.append({
-        "id": cid, "date": date, "time": datetime.now().strftime("%H:%M"), "symbol": symbol, "side": side,
+        "id": cid, "date": date, "time": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%H:%M"), "symbol": symbol, "side": side,
         "kind": kind, "verdict": verdict, "entry": float(entry), "sl": float(sl), "t1": float(t1), "t2": float(t2),
         "qty": int(qty), "last": float(entry), "hi": float(entry), "lo": float(entry),
         "status": "Open", "exit": None, **(extra or {}),

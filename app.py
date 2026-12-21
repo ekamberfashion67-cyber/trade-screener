@@ -241,7 +241,7 @@ def go_alternatives(exclude=None, n=3):
     for _, w in wl[wl["Total Score"].abs() >= 3].iterrows():
         if w["Symbol"] == exclude:
             continue
-        code, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open, now_ist, global_val=g_score)
+        code, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
         if code == "GO":
             out.append(w)
         if len(out) >= n:
@@ -277,7 +277,7 @@ def setup_card(w, srow, with_option=True):
             f"<span class='muted'>{srow['Company']}</span><br>"
             f"<b>{money(w['LTP'])}</b> <span class='{color}'>({w['Chg%']:+.2f}%)</span>",
             unsafe_allow_html=True)
-        _c, _l, _r = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score)
+        _c, _l, _r = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
         verdict_box(_c, _l, _r, exclude=w["Symbol"])
         reasons = [r for r in str(w["Reasons"]).split("; ") if r][:3]
         if w["OI Buildup"] not in ("-", ""):
@@ -298,7 +298,10 @@ def setup_card(w, srow, with_option=True):
         if with_option and w["F&O"] == "Yes":
             spot, exp, cdf = chain_for(w["Symbol"])
             op = sig.option_plan(cdf, spot, bull)
-            if op:
+            if op and not op.get("liquid", True):
+                st.warning(f"⚠️ {w['Symbol']} ke is option me volume kam / premium bahut sasta hai — kharid-bech ka fark "
+                           "(spread) zyada ho sakta hai. Is option se bacho; stock ya futures me dekhein.")
+            elif op:
                 st.markdown(
                     f"**Option idea:** {w['Symbol']} **{op['strike']:.0f} {op['kind']}** ({exp})  \n"
                     f"Premium ~{money(op['premium'])} • SL {money(op['sl'])} • "
@@ -399,7 +402,8 @@ def record_and_update():
                 changed |= jr.log_call(rows, date=today, symbol=sym, side=pl["side"], kind="index_opt", verdict=code,
                                        entry=opt["premium"], sl=opt["prem_sl"], t1=opt["prem_t1"], t2=opt["prem_t2"],
                                        qty=lot, extra={"strike": opt["strike"], "okind": opt["kind"], "expiry": exp,
-                                                       "label": f"{sym} {opt['strike']:.0f} {opt['kind']}", "approx": approx})
+                                                       "label": f"{sym} {opt['strike']:.0f} {opt['kind']}", "approx": approx,
+                                                       "score": int(pl["total"]), "why": "; ".join(pl["why"])[:200]})
         if wl is not None and not wl.empty and not srows.empty:
             strong = wl[wl["Total Score"].abs() >= 3]
             picks = pd.concat([strong[strong["Signal"] == "Bullish"].head(4), strong[strong["Signal"] == "Bearish"].head(4)])
@@ -415,23 +419,25 @@ def record_and_update():
                     spot, exp, cdf = chain_for(sym)
                     op = sig.option_plan(cdf, spot, bull)
                     lot, approx = jr.lot_of(sym, lots)
-                    if op and lot:
+                    if op and lot and op.get("liquid", True):
                         code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist,
-                                                    "option", global_val=g_score)
+                                                    "option", global_val=g_score, confirm=bool(w["Confirm"]))
                         if code in ("GO", "CAREFUL"):
                             changed |= jr.log_call(rows, date=today, symbol=sym, side=op["kind"], kind="stock_opt",
                                                    verdict=code, entry=op["premium"], sl=op["sl"], t1=op["t1"], t2=op["t2"],
                                                    qty=lot, extra={"strike": op["strike"], "okind": op["kind"], "expiry": exp,
                                                                    "label": f"{sym} {op['strike']:.0f} {op['kind']}",
-                                                                   "approx": approx})
+                                                                   "approx": approx, "score": int(w["Total Score"]),
+                                                                   "why": str(w["Reasons"])[:200]})
                         done = True
                 if not done:
-                    code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score)
+                    code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
                     if code in ("GO", "CAREFUL"):
                         p = sig.trade_plan(srows.loc[sym], bull)
                         changed |= jr.log_call(rows, date=today, symbol=sym, side="BUY" if bull else "SELL", kind="stock",
                                                verdict=code, entry=p["entry"], sl=p["sl"], t1=p["t1"], t2=p["t2"],
-                                               qty=jr.STOCK_QTY, extra={"label": f"{sym} {'BUY' if bull else 'SELL'}"})
+                                               qty=jr.STOCK_QTY, extra={"label": f"{sym} {'BUY' if bull else 'SELL'}",
+                                                      "score": int(w["Total Score"]), "why": str(w["Reasons"])[:200]})
     prices = {}
     if is_open:
         for r in rows:
@@ -497,7 +503,7 @@ if page.startswith("🏠"):
             prefetch_chains(_need)   # parallel: sab cards ki chain ek saath aa jaati hai
         for _, w in pool.iterrows():
             _c, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open,
-                                      now_ist, global_val=g_score)
+                                      now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
             items.append((_c, abs(w["Total Score"]), "stock", w))
 
     def render_items(lst):

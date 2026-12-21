@@ -252,6 +252,10 @@ def combined_watchlist(stocks_df, oi_df, news, fno_symbols, gadj=None):
         if total == 0:
             continue
         direction = "Bullish" if total > 0 else "Bearish"
+        if total > 0:
+            confirm = bool(r["RangePos"] >= 0.6 and r["LTP"] > r["Open"] and r["Chg%"] > 0)
+        else:
+            confirm = bool(r["RangePos"] <= 0.4 and r["LTP"] < r["Open"] and r["Chg%"] < 0)
         fno = sym in fno_symbols
         if fno:
             inst = "CE (Call) dekh sakte hain" if total > 0 else "PE (Put) dekh sakte hain"
@@ -260,7 +264,7 @@ def combined_watchlist(stocks_df, oi_df, news, fno_symbols, gadj=None):
         ref = r["Low"] if total > 0 else r["High"]
         out.append({
             "Symbol": sym, "LTP": r["LTP"], "Chg%": r["Chg%"], "Signal": direction,
-            "Total Score": total, "Tech": r["TechScore"], "News": ns, "OI Buildup": bu,
+            "Total Score": total, "Confirm": confirm, "Tech": r["TechScore"], "News": ns, "OI Buildup": bu,
             "F&O": "Yes" if fno else "No", "Instrument idea": inst,
             "Ref. SL level (day low/high)": ref,
             "Global": gd, "Reasons": "; ".join(x for x in (r["TechReason"], gwhy) if x),
@@ -321,8 +325,10 @@ def option_plan(cdf, spot, bullish):
     prem = r[f"{kind} LTP"]
     if not prem:
         return None
+    vol = r[f"{kind} Vol"]
     return {"kind": kind, "strike": atm, "premium": prem, "sl": prem * 0.7,
-            "t1": prem * 1.4, "t2": prem * 1.8, "oi": r[f"{kind} OI"], "iv": r[f"{kind} IV"]}
+            "t1": prem * 1.4, "t2": prem * 1.8, "oi": r[f"{kind} OI"], "iv": r[f"{kind} IV"],
+            "vol": vol, "liquid": bool(prem >= 5 and vol >= 500)}
 
 
 def market_mood(indices, adv):
@@ -331,9 +337,9 @@ def market_mood(indices, adv):
     chg = _f(n.get("percentChange"))
     a, d = _f((adv or {}).get("advances")), _f((adv or {}).get("declines"))
     breadth = a / (a + d) if (a + d) else 0.5
-    if chg >= 0.4 and breadth >= 0.55:
+    if chg >= 0.3 and breadth >= 0.52:
         return "🟢 Positive", "Market upar hai aur zyada stocks badh rahe hain. Bullish setups ko preference.", 1
-    if chg <= -0.4 and breadth <= 0.45:
+    if chg <= -0.3 and breadth <= 0.48:
         return "🔴 Negative", "Market neeche hai aur zyada stocks gir rahe hain. Bearish setups ko preference, buying me savdhani.", -1
     return "🟡 Mixed / Sideways", "Market ki koi clear direction nahi. Chhota quantity, jaldi profit book.", 0
 
@@ -410,39 +416,46 @@ def ist_now():
     return _dt.now(_tz(_td(hours=5, minutes=30)))
 
 
-def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", global_val=0):
+def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", global_val=0, confirm=True):
     """Return (code, label, reasons). code: GO / CAREFUL / WAIT / LATER.
-    Ye bhi rule-based hai - guarantee nahi."""
+    Sakht rules: 'GO' tabhi jab signal mazboot ho, poora market usi taraf ho, price direction confirm kare
+    aur time sahi ho. Ye bhi rule-based hai - guarantee nahi."""
     now = now or ist_now()
     mins = now.hour * 60 + now.minute
     if now.weekday() >= 5 or not is_open:
         return "LATER", "🌙 Aaj nahi — ye plan agle trading din ke liye hai", [
             "Market abhi band hai, naya intraday trade nahi ho sakta.",
-            "Kal 9:30 ke baad dekhein ki signal ab bhi wahi hai ya nahi, tabhi entry lein."]
-    if mins < 9 * 60 + 30:
-        return "WAIT", "⏳ Abhi mat lo — 9:30 ke baad dekhein", [
-            "Shuru ke 15 minute price bahut hilta hai, jhoothe signal aate hain."]
+            "Kal 10 baje ke baad dekhein ki signal ab bhi wahi hai ya nahi, tabhi entry lein."]
+    if mins < 10 * 60:
+        return "WAIT", "⏳ Abhi mat lo — 10 baje ke baad dekhein", [
+            "Shuru ke 30 minute price bahut hilta hai aur aksar ulta palat jata hai (jhoothe signal).",
+            "10 baje tak market ki asli direction clear ho jati hai."]
     if mins >= 14 * 60 + 45:
         return "LATER", "🌙 Aaj naya intraday trade mat lo — kal ke liye rakhein", [
             "Market band hone me kam time bacha hai; naya trade ho to square-off ki jaldi rehti hai.",
             "Option me premium bhi tezi se ghat-ta hai."]
     reasons, bad = [], 0
     if abs(score) < 4:
-        bad += 1; reasons.append("Signal mazboot nahi hai (score 4 se kam) — confirmation ka wait karein.")
-    if mood_val and ((mood_val > 0) != bullish):
-        bad += 1; reasons.append("Poora market is trade ke ulta chal raha hai.")
-    if global_val and ((global_val > 0) != bullish):
-        bad += 1; reasons.append("US/global market is trade ke ulta hai.")
+        bad += 2; reasons.append("Signal kamzor hai (score 4 se kam) — aise trade aksar ulte jaate hain.")
+    if mood_val == 0:
+        bad += 1; reasons.append("Poore market ki direction clear nahi (mixed) — sirf bahut mazboot setup me hi trade lein.")
+    elif (mood_val > 0) != bullish:
+        bad += 2; reasons.append("Poora market is trade ke ulta chal raha hai — market ke khilaf trade mat lo.")
+    if mood_val == 0 and global_val and ((global_val > 0) != bullish):
+        bad += 1; reasons.append("US/global market bhi is trade ke ulta hai.")
+    if not confirm:
+        bad += 1; reasons.append("Price abhi apni direction ko confirm nahi kar raha (day high/low ya open ke hisaab se).")
     if abs(chg) >= 4:
         bad += 1; reasons.append("Stock pehle hi 4%+ bhaag chuka hai — peechhe bhaagna risky hai.")
     if kind == "option" and mins >= 14 * 60:
-        bad += 1; reasons.append("Option me 2 baje ke baad time decay tez hota hai.")
+        bad += 2; reasons.append("Option me 2 baje ke baad time decay tez hota hai.")
     if bad == 0:
         return "GO", "✅ Trade le sakte hain (SL ke saath)", [
-            "Signal mazboot hai aur market ke saath hai. Phir bhi stop-loss zaroor lagayein."]
+            "Signal mazboot hai, poora market isi taraf hai aur price direction confirm kar raha hai.",
+            "Phir bhi stop-loss zaroor lagayein."]
     if bad >= 2:
         return "WAIT", "⏳ Abhi trade mat lo", reasons
-    return "CAREFUL", "⚠️ Savdhani — chhota quantity ya confirmation ke baad", reasons
+    return "CAREFUL", "⚠️ Savdhani — sirf bahut chhota quantity, ya na lein", reasons
 
 
 # ================= Breakout (chart se) =================
