@@ -425,11 +425,10 @@ def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", g
     if now.weekday() >= 5 or not is_open:
         return "LATER", "🌙 Aaj nahi — ye plan agle trading din ke liye hai", [
             "Market abhi band hai, naya intraday trade nahi ho sakta.",
-            "Kal 10 baje ke baad dekhein ki signal ab bhi wahi hai ya nahi, tabhi entry lein."]
-    if mins < 10 * 60:
-        return "WAIT", "⏳ Abhi mat lo — 10 baje ke baad dekhein", [
-            "Shuru ke 30 minute price bahut hilta hai aur aksar ulta palat jata hai (jhoothe signal).",
-            "10 baje tak market ki asli direction clear ho jati hai."]
+            "Kal 9:30 ke baad dekhein ki signal ab bhi wahi hai ya nahi, tabhi entry lein."]
+    if mins < 9 * 60 + 30:
+        return "WAIT", "⏳ Abhi mat lo — 9:30 ke baad dekhein", [
+            "Shuru ke 15 minute price bahut hilta hai, jhoothe signal aate hain."]
     if mins >= 14 * 60 + 45:
         return "LATER", "🌙 Aaj naya intraday trade mat lo — kal ke liye rakhein", [
             "Market band hone me kam time bacha hai; naya trade ho to square-off ki jaldi rehti hai.",
