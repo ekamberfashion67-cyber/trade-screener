@@ -416,7 +416,7 @@ def ist_now():
     return _dt.now(_tz(_td(hours=5, minutes=30)))
 
 
-def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", global_val=0, confirm=True):
+def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", global_val=0, confirm=True, chart=None, nifty_reg=None):
     """Return (code, label, reasons). code: GO / CAREFUL / WAIT / LATER.
     Sakht rules: 'GO' tabhi jab signal mazboot ho, poora market usi taraf ho, price direction confirm kare
     aur time sahi ho. Ye bhi rule-based hai - guarantee nahi."""
@@ -449,6 +449,12 @@ def trade_call(score, bullish, mood_val, chg, is_open, now=None, kind="stock", g
         bad += 1; reasons.append("Stock pehle hi 4%+ bhaag chuka hai — peechhe bhaagna risky hai.")
     if kind == "option" and mins >= 14 * 60:
         bad += 2; reasons.append("Option me 2 baje ke baad time decay tez hota hai.")
+    # --- chart padhai (60-din ke backtest se: VWAP + opening-range + Nifty ke saath = sabse behtar) ---
+    if nifty_reg is not None and nifty_reg != 0 and (nifty_reg > 0) != bullish:
+        bad += 2; reasons.append("Nifty aaj apne open se is trade ke ulta chal raha hai — backtest me aise trade zyada haare.")
+    if chart is not None and not chart.get("ok", True):
+        bad += 2
+        reasons += [n for n in chart.get("notes", []) if n.startswith("❌")][:3] or ["Chart is trade ko confirm nahi karta."]
     if bad == 0:
         return "GO", "✅ Trade le sakte hain (SL ke saath)", [
             "Signal mazboot hai, poora market isi taraf hai aur price direction confirm kar raha hai.",

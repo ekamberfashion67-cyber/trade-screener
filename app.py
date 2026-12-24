@@ -13,6 +13,7 @@ from nse_client import NSEClient, INDEX_SYMBOLS, fetch_history, fetch_global
 import news as newsmod
 import signals as sig
 import journal as jr
+import chartcheck as cc
 
 st.set_page_config(page_title="Trade Screener", page_icon="📈", layout="wide")
 
@@ -234,6 +235,42 @@ st.divider()
 now_ist = sig.ist_now()
 
 
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_charts(symbols):
+    return cc.fetch_intraday(list(symbols) + ["^NSEI"])
+
+
+_chart_data = {}
+nifty_reg = None
+if is_open and wl is not None and not wl.empty:
+    try:
+        _cand = wl[wl["Total Score"].abs() >= 3].copy()
+        _cand["_a"] = _cand["Total Score"].abs()
+        _syms = tuple(sorted(_cand.sort_values("_a", ascending=False)["Symbol"].head(16)))
+        if _syms:
+            _chart_data = load_charts(_syms)
+            nifty_reg = cc.nifty_regime(_chart_data.get("^NSEI"))
+    except Exception:
+        _chart_data = {}
+
+
+def chart_of(sym, bull):
+    df = _chart_data.get(sym)
+    if df is None:
+        return None
+    try:
+        return cc.read_chart(df, bull, load_history((sym,)).get(sym))
+    except Exception:
+        return None
+
+
+def tcall(w, kind="stock"):
+    bull = w["Signal"] == "Bullish"
+    return sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, kind, global_val=g_score,
+                          confirm=bool(w["Confirm"]), chart=chart_of(w["Symbol"], bull), nifty_reg=nifty_reg)
+
+
 def go_alternatives(exclude=None, n=3):
     out = []
     if wl is None or wl.empty:
@@ -241,7 +278,7 @@ def go_alternatives(exclude=None, n=3):
     for _, w in wl[wl["Total Score"].abs() >= 3].iterrows():
         if w["Symbol"] == exclude:
             continue
-        code, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
+        code, _, _ = tcall(w)
         if code == "GO":
             out.append(w)
         if len(out) >= n:
@@ -277,7 +314,7 @@ def setup_card(w, srow, with_option=True):
             f"<span class='muted'>{srow['Company']}</span><br>"
             f"<b>{money(w['LTP'])}</b> <span class='{color}'>({w['Chg%']:+.2f}%)</span>",
             unsafe_allow_html=True)
-        _c, _l, _r = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
+        _c, _l, _r = tcall(w)
         verdict_box(_c, _l, _r, exclude=w["Symbol"])
         reasons = [r for r in str(w["Reasons"]).split("; ") if r][:3]
         if w["OI Buildup"] not in ("-", ""):
@@ -285,6 +322,10 @@ def setup_card(w, srow, with_option=True):
         if w["Latest news"]:
             reasons.append("News: " + w["Latest news"][:90])
         st.markdown("**Kyun?**\n" + "\n".join(f"- {r}" for r in reasons))
+        _ch = chart_of(w["Symbol"], bull)
+        if _ch:
+            with st.expander("📈 Chart padhai — price kahan se kahan ja sakta hai", expanded=_c == "GO"):
+                st.markdown("\n".join(f"- {n}" for n in _ch["notes"]))
         if bull:
             entry_txt = f"{money(p['entry'])} ke aas-paas (ya {money(p['trigger'])} todne par)"
         else:
@@ -420,8 +461,7 @@ def record_and_update():
                     op = sig.option_plan(cdf, spot, bull)
                     lot, approx = jr.lot_of(sym, lots)
                     if op and lot and op.get("liquid", True):
-                        code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist,
-                                                    "option", global_val=g_score, confirm=bool(w["Confirm"]))
+                        code, _, _ = tcall(w, "option")
                         if code in ("GO", "CAREFUL"):
                             changed |= jr.log_call(rows, date=today, symbol=sym, side=op["kind"], kind="stock_opt",
                                                    verdict=code, entry=op["premium"], sl=op["sl"], t1=op["t1"], t2=op["t2"],
@@ -431,7 +471,7 @@ def record_and_update():
                                                                    "why": str(w["Reasons"])[:200]})
                         done = True
                 if not done:
-                    code, _, _ = sig.trade_call(w["Total Score"], bull, mood_val, w["Chg%"], is_open, now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
+                    code, _, _ = tcall(w)
                     if code in ("GO", "CAREFUL"):
                         p = sig.trade_plan(srows.loc[sym], bull)
                         changed |= jr.log_call(rows, date=today, symbol=sym, side="BUY" if bull else "SELL", kind="stock",
@@ -502,8 +542,7 @@ if page.startswith("🏠"):
         if _need:
             prefetch_chains(_need)   # parallel: sab cards ki chain ek saath aa jaati hai
         for _, w in pool.iterrows():
-            _c, _, _ = sig.trade_call(w["Total Score"], w["Signal"] == "Bullish", mood_val, w["Chg%"], is_open,
-                                      now_ist, global_val=g_score, confirm=bool(w["Confirm"]))
+            _c, _, _ = tcall(w)
             items.append((_c, abs(w["Total Score"]), "stock", w))
 
     def render_items(lst):
